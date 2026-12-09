@@ -54,6 +54,7 @@ class Peripheral:
         self.report_preset = True
         self.eco, self.temperature = False, 21.0
         self.room_temperature, self.actuating, self.on = 20.5, 0, True
+        self.rpc, self.locked = [], False
         Peripheral.instances.append(self)
 
     async def connect(self):
@@ -108,6 +109,18 @@ class Peripheral:
                 "inner sequence must reset per complete telegram"
             )
             frame = plaintext[4:]
+            if frame[9:12] == bytes.fromhex("02fd00"):
+                # RPC broadcasts: 01 heartbeat, 04 time info. Both work while locked.
+                self.rpc.append(frame[13])
+                if frame[13] == 1:
+                    # Captured heartbeat reply: setpoint, offset and flags word groups.
+                    self.report(
+                        bytes.fromhex("11003ce002014d5703f0800c65ae2803f4800000120a03cc8000")
+                        + (b"\x20" if self.locked else b"\x22")
+                    )
+                return
+            if self.locked:
+                return  # After a power cut function property commands are ignored.
             assert frame[8] == len(frame) - 10 and frame[15] == len(frame) - 16
             if frame[9:15] == bytes.fromhex("02c700df0001"):
                 index = frame[18]

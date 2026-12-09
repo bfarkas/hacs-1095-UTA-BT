@@ -57,6 +57,8 @@ async def test_climate_services_and_unload(hass, report_preset):
         assert state.attributes["preset_mode"] == "comfort"
         assert state.attributes["hvac_action"] == HVACAction.IDLE
         assert Peripheral.instances[-1].reads == [9, 2, 5, 1, 4]
+        # Heartbeat and clock on every connect.
+        assert Peripheral.instances[-1].rpc == [1, 4]
         # Nothing is written during connection/setup.
         assert not Peripheral.instances[-1].commands
         await hass.services.async_call(
@@ -116,3 +118,45 @@ async def test_climate_services_and_unload(hass, report_preset):
         assert diagnostics["entry"]["data"][CONF_ADDRESS] == "**REDACTED**"
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert not Peripheral.instances[-1].is_connected
+
+
+async def test_locked_after_power_cut_raises_issue(hass):
+    from homeassistant.helpers import issue_registry as ir
+
+    from custom_components.busch_jaeger_1095_bt.coordinator import ThermostatCoordinator
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Thermostat",
+        unique_id="AA:BB:CC:DD:EE:FF",
+        data={CONF_ADDRESS: "AA:BB:CC:DD:EE:FF", CONF_SECRET: TEST_SECRET.hex()},
+    )
+    entry.add_to_hass(hass)
+
+    locked = [True]
+
+    async def connect():
+        peripheral = Peripheral()
+        peripheral.locked = locked[0]
+        await peripheral.connect()
+        return peripheral
+
+    def create(hass, address, secret, destination, on_event):
+        return Thermostat(
+            address, bytes.fromhex(secret), destination, on_event, connection_factory=connect
+        )
+
+    coordinator = ThermostatCoordinator(hass, entry)
+    with patch("custom_components.busch_jaeger_1095_bt.coordinator.create_thermostat", create):
+        await coordinator._connect()
+        with pytest.raises(TimeoutError):
+            await coordinator._poll()
+        issue_id = f"locked_{entry.entry_id}"
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+        # Unlocked again (e.g. by the app): the next good poll clears the warning.
+        await coordinator.device.close()
+        locked[0] = False
+        await coordinator._connect()
+        await coordinator._poll()
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+        await coordinator.async_stop()

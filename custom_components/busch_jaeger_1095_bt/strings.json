@@ -64,5 +64,11 @@
     "error": {
       "invalid_range": "The minimum temperature must be lower than the maximum."
     }
+  },
+  "issues": {
+    "thermostat_locked": {
+      "title": "{name} ignores commands after a power cut",
+      "description": "The thermostat answers but does not accept reads or commands. This happens after a power cut. It still regulates with its last settings. Open the free@home Next app and connect to it once to unlock it; Home Assistant reconnects on its own afterwards."
+    }
   }
 }

@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .connection import create_thermostat
@@ -41,6 +42,7 @@ class ThermostatCoordinator(DataUpdateCoordinator):
         self._last_state_at = 0.0
         self._setpoint_revision = 0
         self._next_poll = 0.0
+        self._heartbeat_ok = False
         self.data = {}
 
     @callback
@@ -70,6 +72,22 @@ class ThermostatCoordinator(DataUpdateCoordinator):
         try:
             async with asyncio.timeout(60):
                 await device.connect()
+        except BaseException:
+            await device.close()
+            raise
+        # Heartbeat answers even while the device is locked after a power cut;
+        # it tells a lock (reads time out) apart from a dead link.
+        try:
+            await device.heartbeat()
+            self._heartbeat_ok = True
+        except ProtocolError as exc:
+            self._heartbeat_ok = False
+            _LOGGER.debug("No heartbeat reply: %s", exc)
+        # No battery clock: set time and DST table on every connect, as the app does.
+        try:
+            await device.set_time(
+                self.hass.config.time_zone, self.hass.config.latitude, self.hass.config.longitude
+            )
         except BaseException:
             await device.close()
             raise
@@ -127,12 +145,28 @@ class ThermostatCoordinator(DataUpdateCoordinator):
     async def _poll(self) -> None:
         """Read the outputs; a timeout leaves the session unusable and forces a reconnect."""
         self._next_poll = time.monotonic() + POLL_INTERVAL
-        for index in POLL_OUTPUTS:
-            try:
-                await self.device.read_output(index)
-            except ReadbackError as exc:
-                # A rejected read leaves the session usable; skip that output.
-                _LOGGER.debug("Output %s not readable: %s", index, exc)
+        try:
+            for index in POLL_OUTPUTS:
+                try:
+                    await self.device.read_output(index)
+                except ReadbackError as exc:
+                    # A rejected read leaves the session usable; skip that output.
+                    _LOGGER.debug("Output %s not readable: %s", index, exc)
+        except TimeoutError:
+            if self._heartbeat_ok:
+                # shortcut: infers the power-cut lock from behaviour; read the status word
+                # (NotificationFlags group) instead once its address is known per installation.
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    f"locked_{self.entry.entry_id}",
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="thermostat_locked",
+                    translation_placeholders={"name": self.entry.title},
+                )
+            raise
+        ir.async_delete_issue(self.hass, DOMAIN, f"locked_{self.entry.entry_id}")
 
     async def async_stop(self) -> None:
         self._stopping = True
