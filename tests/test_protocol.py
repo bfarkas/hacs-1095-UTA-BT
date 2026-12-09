@@ -53,6 +53,7 @@ class Peripheral:
         self.is_connected = False
         self.report_preset = True
         self.eco, self.temperature = False, 21.0
+        self.room_temperature, self.actuating, self.on = 20.5, 0, True
         Peripheral.instances.append(self)
 
     async def connect(self):
@@ -109,21 +110,28 @@ class Peripheral:
             frame = plaintext[4:]
             assert frame[8] == len(frame) - 10 and frame[15] == len(frame) - 16
             if frame[9:15] == bytes.fromhex("02c700df0001"):
-                assert frame.hex() == "11000400fff002010902c700df000103000102"
-                self.reads.append(2)
+                index = frame[18]
+                assert frame.hex() == "11000400fff002010902c700df0001030001" + f"{index:02x}"
+                self.reads.append(index)
                 # A distinct effective Eco target, without a group-value report.
-                value = self.read_value
+                value = self.read_value if index == 2 else None
                 if value is None:
-                    value = bytes.fromhex("0708") if self.eco else bt_encode(self.temperature)
+                    value = {
+                        1: bytes([self.actuating]),
+                        2: bytes.fromhex("0708") if self.eco else bt_encode(self.temperature),
+                        4: bytes([int(self.on)]),
+                        5: bytes([0x64 if self.eco else 0x61]),
+                        9: bt_encode(self.room_temperature),
+                    }[index]
                 reply = (
                     bytes.fromhex("110004600201fff0")
                     + bytes([9 + len(value)])
                     + bytes.fromhex("02c900df")
-                    + bytes([self.read_result, 1, 3 + len(value), 0, 1, 2])
+                    + bytes([self.read_result, 1, 3 + len(value), 0, 1, index])
                     + value
                 )
                 # A write reply with the same index cannot satisfy the read.
-                self.report(bytes.fromhex("110004600201fff00902c900da028103000102"))
+                self.report(bytes.fromhex("110004600201fff00902c900da0281030001") + bytes([index]))
                 self.report(reply)
                 return
             assert frame[9:15] == bytes.fromhex("02c700da0081")
@@ -135,6 +143,8 @@ class Peripheral:
             if index == 8:
                 self.temperature = bt.knx_float(value)
                 self.report(bytes.fromhex("11003ce002016467032080") + value)
+            elif index == 6:
+                self.on = bool(value[0])
             elif index == 5:
                 self.eco = bool(value[0])
                 if self.report_preset:

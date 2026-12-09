@@ -286,7 +286,9 @@ def encode_knx_float(value):
         exponent += 1
     if exponent > 15:
         raise ValueError("Value does not fit a KNX float")
-    return struct.pack(">H", (0x8000 if mantissa < 0 else 0) | (exponent << 11) | (mantissa & 0x7FF))
+    return struct.pack(
+        ">H", (0x8000 if mantissa < 0 else 0) | (exponent << 11) | (mantissa & 0x7FF)
+    )
 
 
 def decode_parameter(index, raw):

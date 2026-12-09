@@ -20,6 +20,12 @@ from .protocol import AuthenticationError, ProtocolError, ReadbackError, Thermos
 
 _LOGGER = logging.getLogger(__name__)
 
+# Outputs of channel 1 read on every poll: room temperature, effective setpoint,
+# status byte, actuating value, controller on. Reads need no group address map,
+# unlike the pushed group telegrams, whose addresses differ per installation.
+POLL_OUTPUTS = (9, 2, 5, 1, 4)
+POLL_INTERVAL = 30
+
 
 class ThermostatCoordinator(DataUpdateCoordinator):
     """One connection per thermostat, with fresh key exchange after a reconnect."""
@@ -34,6 +40,7 @@ class ThermostatCoordinator(DataUpdateCoordinator):
         self._reconnect = asyncio.Event()
         self._last_state_at = 0.0
         self._setpoint_revision = 0
+        self._next_poll = 0.0
         self.data = {}
 
     @callback
@@ -43,7 +50,10 @@ class ThermostatCoordinator(DataUpdateCoordinator):
             if event["name"] == "setpoint":
                 self._setpoint_revision += 1
             self._last_state_at = time.monotonic()
-            self.async_set_updated_data({**self.data, event["name"]: event["value"]})
+            update = {event["name"]: event["value"]}
+            if event["name"] == "status":
+                update["eco"] = bool(event["value"] & 0x04)
+            self.async_set_updated_data({**self.data, **update})
         elif kind == "receive_error":
             self.connected = False
             self.async_set_update_error(UpdateFailed("Bluetooth protocol receive failed"))
@@ -66,6 +76,7 @@ class ThermostatCoordinator(DataUpdateCoordinator):
         self.device = device
         self.connected = True
         self._last_state_at = time.monotonic()
+        self._next_poll = 0.0
         # Reports belong to this authenticated session. Do not restore stale values.
         self.async_set_updated_data({})
 
@@ -85,6 +96,8 @@ class ThermostatCoordinator(DataUpdateCoordinator):
         while not self._stopping:
             try:
                 while not self._reconnect.is_set():
+                    if time.monotonic() >= self._next_poll:
+                        await self._poll()
                     await self.device.listen(5)
                     if time.monotonic() - self._last_state_at > 90:
                         raise ProtocolError("No temperature reports for 90 seconds")
@@ -110,6 +123,16 @@ class ThermostatCoordinator(DataUpdateCoordinator):
                 else:
                     delay = 5
                     break
+
+    async def _poll(self) -> None:
+        """Read the outputs; a timeout leaves the session unusable and forces a reconnect."""
+        self._next_poll = time.monotonic() + POLL_INTERVAL
+        for index in POLL_OUTPUTS:
+            try:
+                await self.device.read_output(index)
+            except ReadbackError as exc:
+                # A rejected read leaves the session usable; skip that output.
+                _LOGGER.debug("Output %s not readable: %s", index, exc)
 
     async def async_stop(self) -> None:
         self._stopping = True
@@ -143,6 +166,8 @@ class ThermostatCoordinator(DataUpdateCoordinator):
                 if self._setpoint_revision == setpoint_revision:
                     data.pop("setpoint", None)
                 self.async_set_updated_data(data)
+            elif command == "power":
+                await device.set_power(value)
             else:
                 raise ValueError("Unsupported thermostat command")
         except (BleakError, ProtocolError, TimeoutError, OSError) as exc:
@@ -154,6 +179,8 @@ class ThermostatCoordinator(DataUpdateCoordinator):
                 "Command could not be confirmed; reconnecting without replaying it"
             ) from exc
 
+        # Refresh actuating value, status and setpoint on the next loop pass.
+        self._next_poll = 0.0
         if command == "eco":
             # Allow the controller's control cycle to apply the accepted mode.
             await asyncio.sleep(0.3)

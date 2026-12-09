@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode
+from homeassistant.components.climate import (
+    ClimateEntity,
+    ClimateEntityFeature,
+    HVACAction,
+    HVACMode,
+)
 from homeassistant.components.climate.const import PRESET_COMFORT, PRESET_ECO
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, CONF_ADDRESS, UnitOfTemperature
@@ -30,10 +35,13 @@ class BuschJaegerClimate(CoordinatorEntity[ThermostatCoordinator], ClimateEntity
     _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = 0.5
     _attr_precision = 0.1
-    _attr_hvac_modes = [HVACMode.HEAT]
+    _attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]
     _attr_preset_modes = [PRESET_COMFORT, PRESET_ECO]
     _attr_supported_features = (
-        ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.PRESET_MODE
+        | ClimateEntityFeature.TURN_ON
+        | ClimateEntityFeature.TURN_OFF
     )
 
     def __init__(self, entry: ConfigEntry, coordinator: ThermostatCoordinator) -> None:
@@ -68,9 +76,23 @@ class BuschJaegerClimate(CoordinatorEntity[ThermostatCoordinator], ClimateEntity
 
     @property
     def hvac_mode(self) -> HVACMode:
-        # Only the validated heating/preset functions are advertised. No guessed
-        # relay demand, HVAC action, or untested power-off behavior is exposed.
+        # Output 4: controller on, or off (protection mode).
+        if self.coordinator.data.get("controller_on") is False:
+            return HVACMode.OFF
         return HVACMode.HEAT
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        if self.coordinator.data.get("controller_on") is False:
+            return HVACAction.OFF
+        actuating = self.coordinator.data.get("actuating_value_heating")
+        if actuating is None:
+            return None
+        return HVACAction.HEATING if actuating > 0 else HVACAction.IDLE
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"actuating_value": self.coordinator.data.get("actuating_value_heating")}
 
     @property
     def min_temp(self) -> float:
@@ -87,6 +109,11 @@ class BuschJaegerClimate(CoordinatorEntity[ThermostatCoordinator], ClimateEntity
                 f"Temperature must be between {self.min_temp} and {self.max_temp} °C"
             )
         await self.coordinator.async_command("temperature", float(value))
+
+    async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
+        if hvac_mode not in self.hvac_modes:
+            raise HomeAssistantError("Unsupported thermostat mode")
+        await self.coordinator.async_command("power", hvac_mode == HVACMode.HEAT)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         if preset_mode not in self.preset_modes:
