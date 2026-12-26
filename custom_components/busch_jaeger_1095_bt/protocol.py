@@ -681,7 +681,9 @@ class Thermostat:
                     continue
                 resource, counter, plaintext = decrypt_packet(packet, self._shared, self._iv_suffix)
                 if counter <= self._rx_counter:
-                    raise ProtocolError("Repeated or out-of-order encrypted receive counter")
+                    # Never processed, so a replay gains nothing; the session stays usable.
+                    self._emit("stale_packet", counter=counter, last=self._rx_counter)
+                    continue
                 self._rx_counter = counter
                 if self.raw:
                     self._emit(

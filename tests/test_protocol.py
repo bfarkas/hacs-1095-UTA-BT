@@ -303,3 +303,27 @@ async def test_setpoint_readback_and_rejected_read_does_not_break_writes():
         # Rejected/malformed responses never poison the authenticated session.
         await device.set_temperature(21.5)
         assert peripheral.commands[-1] == (8, bytes.fromhex("0c33"))
+
+
+async def test_repeated_packet_is_dropped_and_session_stays_usable():
+    events = []
+
+    async def connector():
+        device = Peripheral()
+        await device.connect()
+        return device
+
+    async with bt.Thermostat(
+        "test", TEST_SECRET, on_event=events.append, connection_factory=connector
+    ) as device:
+        peripheral = Peripheral.instances[-1]
+        frame = bytes.fromhex("11003ce002014d5703f0800c65ae2803f4800000120a03cc800022")
+        peripheral.report(frame)
+        peripheral.rx_counter -= 1
+        peripheral.report(frame)
+        peripheral.rx_counter = 2**63 + 1
+        await device.read_output(9)
+
+    kinds = [event["kind"] for event in events]
+    assert kinds.count("stale_packet") == 1
+    assert "receive_error" not in kinds

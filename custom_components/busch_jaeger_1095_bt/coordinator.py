@@ -56,6 +56,8 @@ class ThermostatCoordinator(DataUpdateCoordinator):
             if event["name"] == "status":
                 update["eco"] = bool(event["value"] & 0x04)
             self.async_set_updated_data({**self.data, **update})
+        elif kind == "stale_packet":
+            _LOGGER.debug("Dropped packet %s, last was %s", event["counter"], event["last"])
         elif kind == "receive_error":
             self.connected = False
             self.async_set_update_error(UpdateFailed("Bluetooth protocol receive failed"))
